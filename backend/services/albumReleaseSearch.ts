@@ -1,5 +1,6 @@
 import {
   groupSoulseekSearchResults,
+  isLockedSearchResult,
   type SoulseekFolder,
   type SoulseekSearchItem,
 } from "./downloadJobs/trackSearchQueries.ts";
@@ -17,6 +18,7 @@ import {
   type ReleaseManifestTrack,
 } from "./releaseManifest.ts";
 import { judgeRelease, releaseHolds } from "./trackMatching/releaseJudge.ts";
+import { isRipLogFile } from "./libraryFiles/fileTransfer.ts";
 import {
   coreAlbumTitle,
   discFolderNumber,
@@ -51,6 +53,7 @@ type SoulseekAudioFolder = ReturnType<typeof groupSoulseekSearchResults>[number]
 type FolderOption = {
   group: SoulseekAudioFolder;
   files: (SoulseekSearchItem & { jobId: AlbumJob["id"] })[];
+  ripLogs: SoulseekSearchItem[];
   fit: number;
   qualityRank: number;
 };
@@ -281,6 +284,11 @@ export function selectSoulseekAlbumFolder(
         {
           group,
           files,
+          // The folder's rip logs and cue sheets download with its tracks, so
+          // the album keeps them.
+          ripLogs: group.files.filter(
+            (item) => isRipLogFile(String(item.file || "")) && !isLockedSearchResult(item),
+          ),
           fit: assessment.fit,
           qualityRank: profile
             ? Math.max(

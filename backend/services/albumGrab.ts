@@ -16,7 +16,7 @@ import {
 import { assignDownloadedAlbumFiles } from "./albumReleaseAssignment.ts";
 import { logger, safeLogDiagnostic } from "./logger.ts";
 import { AURRAL_FLOWS_DIR, isPathInsideRoot, resolveDownloadRoot } from "./downloadPaths.ts";
-import { keepRipLogs, type FiledAlbumFile } from "./libraryFiles/fileTransfer.ts";
+import { fileRipLogs, keepRipLogs, type FiledAlbumFile } from "./libraryFiles/fileTransfer.ts";
 import {
   buildResolvedJobTrack,
   commitDownloadedFile,
@@ -251,6 +251,7 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
   {
     filePaths,
     ripLogsFrom = null,
+    ripLogs = null,
     inPlace = false,
     preserveSource = false,
     source,
@@ -260,6 +261,7 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
   }: {
     filePaths?: string[];
     ripLogsFrom?: string | null;
+    ripLogs?: string[] | null;
     inPlace?: boolean;
     preserveSource?: boolean;
     source: string;
@@ -365,12 +367,13 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
       });
     }
   }
-  if (ripLogsFrom && filed.length > 0) {
-    await keepRipLogs(ripLogsFrom, filed).catch((error: unknown) =>
-      logger.warn(source, "Could not keep the album's rip logs", {
-        jobId: payload.jobId,
-        reason: safeLogDiagnostic(error),
-      }),
+  if ((ripLogsFrom || ripLogs?.length) && filed.length > 0) {
+    await (ripLogsFrom ? keepRipLogs(ripLogsFrom, filed) : fileRipLogs(ripLogs ?? [], filed)).catch(
+      (error: unknown) =>
+        logger.warn(source, "Could not keep the album's rip logs", {
+          jobId: payload.jobId,
+          reason: safeLogDiagnostic(error),
+        }),
     );
   }
   if (assigned.accepted.length === 0 || (filePaths || []).length > assigned.unreadableCount) {
