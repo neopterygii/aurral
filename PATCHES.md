@@ -9,4 +9,4 @@ Process and plan: the private `aurral-archive` project.
 |---|---|---|---|---|
 | `Dockerfile`: extra layer with `flac`, `python3-pil`, `python3-numpy` for the archive plugin | ours | none (plugin tooling) | carried | never |
 | `.github/workflows/archive-image.yml` and this file | ours | none | carried | never |
-| Keep a download's `.log`/`.cue` with the album, Usenet, torrents and Soulseek (`feat/keep-rip-logs`) | upstream candidate | issue #2521, PR not opened yet | carried | upstream releases it |
+| Keep a download's `.log`/`.cue` with the album, Usenet, torrents and Soulseek, and prefer a Soulseek folder with a log at the same quality (`feat/keep-rip-logs`) | upstream candidate | issue #2521, PR not opened yet | carried | upstream releases it |
