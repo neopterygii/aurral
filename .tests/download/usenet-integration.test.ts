@@ -878,6 +878,257 @@ test("Usenet matcher prefers matching audio releases and keeps fallback candidat
   }
 });
 
+test("Usenet matcher breaks ties by source tag without overriding stronger signals", () => {
+  const rank = (
+    releases: Array<{ title: string; size?: number }>,
+    context: Parameters<typeof rankUsenetReleases>[1],
+  ) =>
+    rankUsenetReleases(
+      releases.map((release, index) => ({
+        title: release.title,
+        guid: `source-${index}`,
+        protocol: "usenet",
+        downloadUrl: `https://indexer/download/${index}`,
+        indexerId: index + 1,
+        indexer: "Music",
+        categories: [3010],
+        size: release.size ?? 300 * 1024 * 1024,
+      })),
+      context,
+    );
+
+  // Real indexer titles: verify CD > web > untagged > vinyl scores and non-matches.
+  const sourceScoreOf = (title: string, context: Parameters<typeof rankUsenetReleases>[1]) => {
+    const [entry] = rank([{ title }], context);
+    assert.ok(entry, `expected entry: ${title}`);
+    assert.equal(entry.releaseAdmissible, true, `expected admissible: ${title}`);
+    return entry.scores.source;
+  };
+  const cdTitles: Array<[string, Parameters<typeof rankUsenetReleases>[1]]> = [
+    [
+      "The Black Eyed Peas-The END-Limited Edition-CD-FLAC-2009-FADA",
+      { artistName: "The Black Eyed Peas", albumName: "The END", releaseYear: "2009" },
+    ],
+    [
+      "Nine Inch Nails-The Downward Spiral-Remastered Deluxe Edition-2CD-FLAC-2004-ERP",
+      { artistName: "Nine Inch Nails", albumName: "The Downward Spiral", releaseYear: "1994" },
+    ],
+    [
+      "Black.Eyed.Peas-Weekends-CDM-FLAC-2000-THEVOiD",
+      {
+        artistName: "The Black Eyed Peas",
+        albumName: "Bridging the Gap",
+        trackName: "Weekends",
+        releaseYear: "2000",
+      },
+    ],
+    [
+      "Black.Eyed.Peas-Weekends-Promo-CDS-FLAC-2000-THEVOiD",
+      {
+        artistName: "The Black Eyed Peas",
+        albumName: "Bridging the Gap",
+        trackName: "Weekends",
+        releaseYear: "2000",
+      },
+    ],
+    [
+      "Radiohead-5.Album.Set.Box.Set.2012.[CD.FLAC]",
+      { artistName: "Radiohead", albumName: "5 Album Set Box Set", releaseYear: "2012" },
+    ],
+    [
+      "Example Artist-CD Collection-CD-FLAC-2024-GRP",
+      { artistName: "Example Artist", albumName: "CD Collection", releaseYear: "2024" },
+    ],
+    [
+      "Example Artist-Bright Static-[CDFLAC]-2024-GRP",
+      { artistName: "Example Artist", albumName: "Bright Static", releaseYear: "2024" },
+    ],
+  ];
+  const webTitles: Array<[string, Parameters<typeof rankUsenetReleases>[1]]> = [
+    [
+      "Tame Impala-Currents-24BIT-WEB-FLAC-2015-TiMES",
+      { artistName: "Tame Impala", albumName: "Currents", releaseYear: "2015" },
+    ],
+    [
+      "Portishead-Dummy-16BIT-WEB-FLAC-1994-ENRiCH iNT",
+      { artistName: "Portishead", albumName: "Dummy", releaseYear: "1994" },
+    ],
+    [
+      "Fleetwood.Mac-Rumours.Deluxe.Edition-[16BIT]-[WEBFLAC]-[2013]-TDS",
+      { artistName: "Fleetwood Mac", albumName: "Rumours", releaseYear: "1977" },
+    ],
+    [
+      "Radiohead-OK Computer OKNOTOK 1997-2017-24-96-WEB-FLAC-2017-OBZEN",
+      { artistName: "Radiohead", albumName: "OK Computer", releaseYear: "2017" },
+    ],
+    [
+      "Example Artist-CD Collection-WEB-FLAC-2024-GRP",
+      { artistName: "Example Artist", albumName: "CD Collection", releaseYear: "2024" },
+    ],
+    [
+      "Nine Inch Nails-The Downward Spiral-2CD Deluxe Edition-WEB-FLAC-2004-GRP",
+      { artistName: "Nine Inch Nails", albumName: "The Downward Spiral", releaseYear: "1994" },
+    ],
+    [
+      "Example Artist - Bright Static (2024) [Qobuz] FLAC",
+      { artistName: "Example Artist", albumName: "Bright Static", releaseYear: "2024" },
+    ],
+  ];
+  const vinylTitles: Array<[string, Parameters<typeof rankUsenetReleases>[1]]> = [
+    [
+      "Daft.Punk-Discovery-REISSUE-2LP-FLAC-2021-MLS",
+      { artistName: "Daft Punk", albumName: "Discovery", releaseYear: "2001" },
+    ],
+    [
+      "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated",
+      { artistName: "Nine Inch Nails", albumName: "The Downward Spiral", releaseYear: "1994" },
+    ],
+    [
+      "Example Artist-Signal Fire-12INCH-FLAC-2024-GRP",
+      {
+        artistName: "Example Artist",
+        albumName: "Bright Static",
+        trackName: "Signal Fire",
+        releaseYear: "2024",
+      },
+    ],
+  ];
+  const untaggedTitles: Array<[string, Parameters<typeof rankUsenetReleases>[1]]> = [
+    ["Fleetwood Mac - Rumours 24bit 96Khz", { artistName: "Fleetwood Mac", albumName: "Rumours" }],
+    [
+      "Nine Inch Nails-1994-The Downward Spiral [522 126-2]",
+      { artistName: "Nine Inch Nails", albumName: "The Downward Spiral", releaseYear: "1994" },
+    ],
+    [
+      "ACDC - Back in Black (1980) FLAC",
+      { artistName: "ACDC", albumName: "Back in Black", releaseYear: "1980" },
+    ],
+    [
+      "Example Artist - CD Collection (2024) FLAC",
+      { artistName: "Example Artist", albumName: "CD Collection", releaseYear: "2024" },
+    ],
+    [
+      "Example Artist - Bright Static HDCD (2024) FLAC",
+      { artistName: "Example Artist", albumName: "Bright Static", releaseYear: "2024" },
+    ],
+    [
+      "Example Artist - Bright Static SACD (2024) FLAC",
+      { artistName: "Example Artist", albumName: "Bright Static", releaseYear: "2024" },
+    ],
+    [
+      "Example Artist - Bright Static CDR (2024) FLAC",
+      { artistName: "Example Artist", albumName: "Bright Static", releaseYear: "2024" },
+    ],
+    [
+      "LP - Lost on You (2016) FLAC",
+      { artistName: "LP", albumName: "Lost on You", releaseYear: "2016" },
+    ],
+    [
+      "Example Artist - Bright Static (LP Version) (2024) FLAC",
+      { artistName: "Example Artist", albumName: "Bright Static", releaseYear: "2024" },
+    ],
+  ];
+
+  const cdScores = cdTitles.map(([title, ctx]) => sourceScoreOf(title, ctx));
+  const webScores = webTitles.map(([title, ctx]) => sourceScoreOf(title, ctx));
+  const vinylScores = vinylTitles.map(([title, ctx]) => sourceScoreOf(title, ctx));
+  const untaggedScores = untaggedTitles.map(([title, ctx]) => sourceScoreOf(title, ctx));
+
+  for (const score of cdScores) assert.ok(score > 0 && score <= 4);
+  for (const score of webScores) assert.ok(score > 0 && score <= 4);
+  for (const score of vinylScores) assert.ok(score < 0 && score >= -4);
+  for (const score of untaggedScores) assert.equal(score, 0);
+  assert.ok(Math.min(...cdScores) > Math.max(...webScores));
+  assert.ok(Math.min(...webScores) > Math.max(...vinylScores));
+
+  // Otherwise-equal releases order CD > web > untagged > vinyl regardless of alphabetical order.
+  const spiralContext = {
+    artistName: "Nine Inch Nails",
+    albumName: "The Downward Spiral",
+    trackName: "Closer",
+    releaseYear: "1994",
+    albumTrackCount: 14,
+  };
+  const equalTier = rank(
+    [
+      { title: "Nine Inch Nails-The Downward Spiral-16BIT-WEB-FLAC-1994-ENRiCH" },
+      { title: "Nine Inch Nails-The Downward Spiral-2LP-FLAC-1994-MLS" },
+      { title: "Nine Inch Nails-The Downward Spiral-FLAC-1994-NONE" },
+      { title: "Nine Inch Nails-The Downward Spiral-CD-FLAC-1994-FADA" },
+    ],
+    spiralContext,
+  );
+  assert.deepEqual(
+    equalTier.map((entry) => entry.raw.release.title),
+    [
+      "Nine Inch Nails-The Downward Spiral-CD-FLAC-1994-FADA",
+      "Nine Inch Nails-The Downward Spiral-16BIT-WEB-FLAC-1994-ENRiCH",
+      "Nine Inch Nails-The Downward Spiral-FLAC-1994-NONE",
+      "Nine Inch Nails-The Downward Spiral-2LP-FLAC-1994-MLS",
+    ],
+  );
+
+  // Source score never overrides year, size, format, noise, or album-over-single.
+  assert.equal(
+    rank(
+      [
+        { title: "Nine Inch Nails-The Downward Spiral-CD-FLAC-FADA" },
+        { title: "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated" },
+      ],
+      spiralContext,
+    )[0]?.raw.release.title,
+    "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated",
+    "matching year must beat CD source",
+  );
+  assert.equal(
+    rank(
+      [
+        { title: "Nine Inch Nails-The Downward Spiral-CD-FLAC-1994-FADA", size: 10 * 1024 * 1024 },
+        {
+          title: "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated",
+          size: 350 * 1024 * 1024,
+        },
+      ],
+      spiralContext,
+    )[0]?.raw.release.title,
+    "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated",
+    "good size must beat CD source",
+  );
+  assert.equal(
+    rank(
+      [
+        { title: "Nine Inch Nails-The Downward Spiral-CD-MP3-1994-FADA" },
+        { title: "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated" },
+      ],
+      spiralContext,
+    )[0]?.raw.release.title,
+    "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated",
+    "FLAC must beat CD MP3",
+  );
+  assert.equal(
+    rank(
+      [
+        { title: "Nine Inch Nails-The Downward Spiral-Collection-CD-FLAC-1994-FADA" },
+        { title: "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated" },
+      ],
+      spiralContext,
+    )[0]?.raw.release.title,
+    "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated",
+    "clean title must beat noisy CD",
+  );
+  assert.equal(
+    rank(
+      [
+        { title: "Nine Inch Nails-Closer-CDM-FLAC-1994-THEVOiD" },
+        { title: "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated" },
+      ],
+      spiralContext,
+    )[0]?.raw.release.title,
+    "Nine.Inch.Nails-The.Downward.Spiral.1994.[Vinyl].FLAC-AsmoFuscated",
+    "album must beat single even when single is CD",
+  );
+});
+
 for (const albumGrab of [false, true]) {
   test(`Usenet continues past ${albumGrab ? "track-only album-grab" : "denied"} results`, async () => {
     vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockImplementation(async () => [
