@@ -503,6 +503,7 @@ export class ProwlarrClient {
       indexerId = null,
       indexer = "",
     }: { indexerId?: string | number | null; indexer?: string | null } = {},
+    { signal }: { signal?: AbortSignal } = {},
   ) {
     const url = String(downloadUrl || "").trim();
     if (!url) throw new Error("No Usenet release URL available");
@@ -512,6 +513,7 @@ export class ProwlarrClient {
     const response = await http.get(url, {
       responseType: "buffer",
       timeoutMs: 60000,
+      signal,
       okStatus: () => true,
     });
     if (response.status === 429) {
