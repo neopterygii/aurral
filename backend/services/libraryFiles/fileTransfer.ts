@@ -18,6 +18,13 @@ const LINK_UNSUPPORTED = new Set<string | undefined>([
 ]);
 const SIDECAR_EXTENSIONS = [".lrc"];
 export const ALBUM_IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
+// A CD rip's log and cue sheet are the album's provenance: the log holds each
+// track's CRC and the cue the disc's table of contents. Aurral keeps them with
+// the album the way it keeps album art.
+const RIP_LOG_EXTENSIONS = new Set([".log", ".cue"]);
+
+export const isRipLogFile = (filePath: string) =>
+  RIP_LOG_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 
 async function digest(filePath: string) {
   const hash = createHash("sha256");
@@ -131,7 +138,8 @@ export async function removeSidecars(filePath: string) {
   for (const extension of SIDECAR_EXTENSIONS) await fs.rm(`${base}${extension}`, { force: true });
 }
 
-// A folder that has only album art left once its music is gone goes too.
+// A folder that has only album art and rip logs left once its music is gone
+// goes too.
 export async function removeEmptiedFolder(directory: string, stopAt: string) {
   const root = path.resolve(stopAt);
   const folder = path.resolve(directory);
@@ -141,13 +149,56 @@ export async function removeEmptiedFolder(directory: string, stopAt: string) {
   if (
     entries.some(
       (entry) =>
-        !entry.isFile() || !ALBUM_IMAGE_EXTENSIONS.has(path.extname(entry.name).toLowerCase()),
+        !entry.isFile() ||
+        !(
+          ALBUM_IMAGE_EXTENSIONS.has(path.extname(entry.name).toLowerCase()) ||
+          isRipLogFile(entry.name)
+        ),
     )
   ) {
     return;
   }
   for (const entry of entries) await fs.rm(path.join(folder, entry.name), { force: true });
   await removeEmptyDirectories(folder, root);
+}
+
+export type FiledAlbumFile = { from: string; to: string; disc: number };
+
+// Copies the rip logs a download brought into the folders its tracks were
+// filed in. A log belongs to the tracks beside it, or below it when it sits
+// above disc folders. On an album with several discs, a log beside one disc's
+// tracks takes the disc in its name, so each disc keeps its own. A log already
+// in place is left as it is.
+export async function keepRipLogs(downloadDir: string, filed: FiledAlbumFile[]) {
+  if (filed.length === 0) return [];
+  const entries = await fs.readdir(downloadDir, { recursive: true }).catch(() => []);
+  const logs = entries.map(String).filter(isRipLogFile).sort();
+  const albumDiscs = new Set(filed.map((file) => file.disc));
+  const kept: string[] = [];
+  for (const log of logs) {
+    const from = path.join(downloadDir, log);
+    const folder = path.dirname(from);
+    const beside = filed.filter((file) => path.dirname(file.from) === folder);
+    const tracks = beside.length
+      ? beside
+      : filed.filter((file) => file.from.startsWith(`${folder}${path.sep}`));
+    const [first] = tracks;
+    if (!first || !(await fs.lstat(from).catch(() => null))?.isFile()) continue;
+    const discs = new Set(tracks.map((file) => file.disc));
+    const extension = path.extname(log);
+    const name =
+      albumDiscs.size > 1 && discs.size === 1
+        ? `${path.basename(log, extension)} (Disc ${first.disc})${extension}`
+        : path.basename(log);
+    const target = path.join(path.dirname(first.to), name);
+    try {
+      await fs.copyFile(from, target, fsConstants.COPYFILE_EXCL);
+      kept.push(target);
+    } catch (error) {
+      if (asAppError(error)?.code !== "EEXIST") throw error;
+    }
+  }
+  return kept;
 }
 
 const HARDLINK_REASONS: Partial<Record<string, string>> = {

@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { basename, dirname, join } from "node:path";
-import { cp, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { parseFile } from "music-metadata";
 import { setupIsolatedBackend, cleanupIsolatedState } from "../helpers/backendTestHarness.ts";
 import { brainzmashGroup, serveGroups } from "../helpers/releaseFixture.ts";
@@ -284,6 +284,41 @@ test("one Usenet NZB fills two sibling jobs", async (t) => {
     activity.every(
       (item) => item.downloadMethod === "album" && item.actualDownloadSource === "usenet",
     ),
+  );
+});
+
+test("a Usenet album grab keeps the release's rip log and cue sheet with the album, and nothing else", async (t) => {
+  const album = await makeAlbum(t, "usenet-rip-log");
+  await writeFile(join(album.folder, "Album.log"), "Exact Audio Copy V1.6 extraction logfile");
+  await writeFile(join(album.folder, "Album.cue"), 'FILE "Album.wav" WAVE');
+  await writeFile(join(album.folder, "Album.nfo"), "release notes");
+  const client = getDownloadClient("nzbget");
+  vi.spyOn(prowlarrClient, "downloadNzb").mockImplementation(async () =>
+    Buffer.from("<nzb></nzb>"),
+  );
+  vi.spyOn(client, "appendNzb").mockImplementation(async () => ({ nzbId: 102, nzbName: "Album" }));
+  vi.spyOn(client, "getHistoryItem").mockImplementation(async () => ({
+    Status: "SUCCESS",
+    FinalDir: album.folder,
+  }));
+  vi.spyOn(client, "deleteHistoryItem").mockImplementation(async () => true);
+  const candidate = usenetCandidate({
+    guid: "release-rip-log",
+    title: "The Band - Album",
+    album: "Album",
+    downloadUrl: "https://nzb.test/rip-log",
+  });
+  await runToEnd({ ...album.payload, candidates: [candidate], candidateIndex: 0 });
+  const job = downloadTracker.getJob(album.ids[0]!);
+  assert.equal(job?.status, "done");
+  const folder = dirname(job.finalPath!);
+  assert.deepEqual((await readdir(folder)).filter((name) => !name.endsWith(".flac")).sort(), [
+    "Album.cue",
+    "Album.log",
+  ]);
+  assert.equal(
+    await readFile(join(folder, "Album.log"), "utf8"),
+    "Exact Audio Copy V1.6 extraction logfile",
   );
 });
 

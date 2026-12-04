@@ -23,6 +23,7 @@ import {
   type UsenetSearchContext,
 } from "./downloadJobs/usenetReleaseSearch.ts";
 import { logger } from "./logger.ts";
+import { isRipLogFile } from "./libraryFiles/fileTransfer.ts";
 import { getPathMappings, resolveLocalPath } from "./pathMappings.ts";
 import { mergeSearchResults } from "./pipelineHelpers.ts";
 import { prowlarrClient } from "./prowlarrClient.ts";
@@ -77,22 +78,30 @@ function historyState(item: HistoryItem) {
   return "pending";
 }
 
-async function audioFilesUnder(root: string, depth = 0): Promise<string[]> {
+async function filesUnder(
+  root: string,
+  wanted: (name: string) => boolean,
+  depth = 0,
+): Promise<string[]> {
   if (depth > 7) return [];
   const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
   const files = entries
-    .filter((entry) => entry.isFile() && isAudioFile(entry.name))
+    .filter((entry) => entry.isFile() && wanted(entry.name))
     .map((entry) => path.join(root, entry.name));
   for (const entry of entries) {
     if (entry.isDirectory() && !SKIPPED_FOLDERS.has(entry.name.toLowerCase()))
-      files.push(...(await audioFilesUnder(path.join(root, entry.name), depth + 1)));
+      files.push(...(await filesUnder(path.join(root, entry.name), wanted, depth + 1)));
   }
   return files;
 }
 
-// The audio files of a finished download, each with its place under the
-// download's folder, so the discs of an album keep their own folders.
-export async function downloadedAudioFiles(item: HistoryItem, clientKey: string) {
+// The files of a finished download that `wanted` picks, each with its place
+// under the download's folder, so the discs of an album keep their own folders.
+async function downloadedFiles(
+  item: HistoryItem,
+  clientKey: string,
+  wanted: (name: string) => boolean,
+) {
   const mappings = getPathMappings(clientKey);
   const roots = new Set(
     [item.FinalDir, item.DestDir, item.storage, item.path, item.folder, item.dir]
@@ -103,19 +112,24 @@ export async function downloadedAudioFiles(item: HistoryItem, clientKey: string)
   const found = new Map<string, string>();
   for (const root of roots) {
     const stat = await fs.stat(root).catch(() => null);
-    if (stat?.isFile() && isAudioFile(root)) found.set(root, path.basename(root));
+    if (stat?.isFile() && wanted(root)) found.set(root, path.basename(root));
     if (!stat?.isDirectory()) continue;
-    for (const file of await audioFilesUnder(root))
+    for (const file of await filesUnder(root, wanted))
       if (!found.has(file)) found.set(file, path.relative(root, file));
   }
   return [...found].map(([file, name]) => ({ file, name }));
 }
 
+export const downloadedAudioFiles = (item: HistoryItem, clientKey: string) =>
+  downloadedFiles(item, clientKey, isAudioFile);
+
 // Like qBittorrent, Aurral links the files into the folder it gave the
 // download, or copies them across disks, and the client lets go of its copy.
+// Rip logs come along, so an album keeps them.
 async function handOver(item: HistoryItem, clientKey: string, directory: string) {
   const files = await downloadedAudioFiles(item, clientKey);
-  for (const { file, name } of files) {
+  const logs = await downloadedFiles(item, clientKey, isRipLogFile);
+  for (const { file, name } of [...files, ...logs]) {
     const target = path.join(directory, name);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.link(file, target).catch(async (error: unknown) => {

@@ -67,6 +67,7 @@ import {
   type Upgrade,
 } from "./downloadSource.ts";
 import { filedAlbumFiles } from "./filedAlbum.ts";
+import { isRipLogFile } from "../libraryFiles/fileTransfer.ts";
 import { pluginIdFromSource } from "../plugins/pluginStore.ts";
 import {
   recordTrackJobSearching,
@@ -427,6 +428,18 @@ async function albumTrackDownloaded(
 // keeps its tracks when the listing holds the whole release, which verifies
 // the release, and a single track keeps its file. Otherwise it keeps every
 // file, and the whole album downloads.
+// The rip logs beside the picked files, or in a folder above them, come along
+// so the album keeps them.
+function withRipLogs(picked: string[], listed: string[]) {
+  const folders = picked.map((file) => path.posix.dirname(file));
+  const logs = listed.filter((file) => {
+    if (!isRipLogFile(file)) return false;
+    const folder = path.posix.dirname(file);
+    return folders.some((at) => at === folder || folder === "." || at.startsWith(`${folder}/`));
+  });
+  return [...picked, ...logs];
+}
+
 async function keepFiles(payload: SourcePayload, source: DownloadSource, job: DownloadJob) {
   const files = source.albums?.files;
   const album = payload.albumGrab === true;
@@ -450,7 +463,10 @@ async function keepFiles(payload: SourcePayload, source: DownloadSource, job: Do
     await files.keep({
       id,
       paths: alone
-        ? folder.files.flatMap(({ file }) => file ?? [])
+        ? withRipLogs(
+            folder.files.flatMap(({ file }) => file ?? []),
+            listed.map((file) => file.path),
+          )
         : listed.map((file) => file.path),
     });
     const index = Number(payload.candidateIndex || 0);
@@ -834,6 +850,7 @@ async function handleAlbumFinalize(payload: SourcePayload, source: DownloadSourc
   const settled = { ...payload, pendingId: null };
   const next = await finishAlbumGrab(settled, {
     filePaths: await downloadedFiles(payload, source),
+    ripLogsFrom: payload.importedFiles ? null : filesDir(payload, source),
     inPlace: Boolean(payload.importedFiles),
     preserveSource:
       Boolean(payload.pendingId) &&

@@ -15,7 +15,8 @@ import {
 } from "./downloadJobs/downloadTracker.ts";
 import { assignDownloadedAlbumFiles } from "./albumReleaseAssignment.ts";
 import { logger, safeLogDiagnostic } from "./logger.ts";
-import { resolveDownloadRoot } from "./downloadPaths.ts";
+import { AURRAL_FLOWS_DIR, isPathInsideRoot, resolveDownloadRoot } from "./downloadPaths.ts";
+import { keepRipLogs, type FiledAlbumFile } from "./libraryFiles/fileTransfer.ts";
 import {
   buildResolvedJobTrack,
   commitDownloadedFile,
@@ -249,6 +250,7 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
   payload: Payload,
   {
     filePaths,
+    ripLogsFrom = null,
     inPlace = false,
     preserveSource = false,
     source,
@@ -257,6 +259,7 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
     onImported,
   }: {
     filePaths?: string[];
+    ripLogsFrom?: string | null;
     inPlace?: boolean;
     preserveSource?: boolean;
     source: string;
@@ -305,6 +308,8 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
     indexerName: grabLeader?.indexerName ?? null,
     remoteUsername: grabLeader?.remoteUsername ?? null,
   };
+  const filed: FiledAlbumFile[] = [];
+  const flowsRoot = path.join(playlistRoot, AURRAL_FLOWS_DIR);
   for (const match of assigned.accepted) {
     const job = downloadTracker.getJob(match.jobId);
     if (!job || !["pending", "downloading"].includes(job.status)) continue;
@@ -346,6 +351,9 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
         });
       });
       if (committed.cancelled) continue;
+      if (!inPlace && !job.upgradeForJobId && !isPathInsideRoot(finalPath, flowsRoot)) {
+        filed.push({ from: match.filePath, to: finalPath, disc: placed.discNumber ?? 1 });
+      }
       onImported?.();
       const updatedJob = downloadTracker.getJob(job.id);
       if (updatedJob?.status === "done") recordAlbumTrackState(updatedJob, importedSource);
@@ -356,6 +364,14 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
         reason: safeLogDiagnostic(error),
       });
     }
+  }
+  if (ripLogsFrom && filed.length > 0) {
+    await keepRipLogs(ripLogsFrom, filed).catch((error: unknown) =>
+      logger.warn(source, "Could not keep the album's rip logs", {
+        jobId: payload.jobId,
+        reason: safeLogDiagnostic(error),
+      }),
+    );
   }
   if (assigned.accepted.length === 0 || (filePaths || []).length > assigned.unreadableCount) {
     blockAlbumGrabSource(payload, albumGrabJobs(payload));
