@@ -109,7 +109,7 @@ test("Soulseek album selection chooses one folder with distinct track files", ()
 
 const copy = (
   user: string,
-  overrides: { bitrate?: number; slots?: number; queueLength?: number } = {},
+  overrides: { bitrate?: number; slots?: number; queueLength?: number; speed?: number } = {},
   extension: string = "flac",
 ) => [
   {
@@ -385,4 +385,30 @@ test("a picked folder brings its rip logs and cue sheets, but no other file and 
     selection.selected.ripLogs.map(({ file }) => file),
     ["The Band/Album/Album.log", "The Band/Album/Album.cue"],
   );
+});
+
+test("at the same quality, a folder with a rip log comes before a faster one without", () => {
+  const results = [
+    ...copy("fast", { slots: 1, queueLength: 0, speed: 9000000 }),
+    { user: "fast", file: "The Band/Album/Album.cue", size: 900 },
+    ...copy("ripper", { slots: 0, queueLength: 5, speed: 100000 }),
+    { user: "ripper", file: "The Band/Album/Album.log", size: 4000, slots: 0, queueLength: 5 },
+    ...copy("locked", { slots: 1, queueLength: 0, speed: 9000000 }),
+    { user: "locked", file: "The Band/Album/Album.log", size: 4000, locked: true },
+  ];
+  const selection = selectSoulseekAlbumFolder(results, jobs, { manifest });
+  assert.deepEqual(
+    selection.candidates.map((candidate) => candidate.group.user),
+    ["ripper", "fast", "locked"],
+  );
+});
+
+test("a rip log doesn't outrank the quality profile", () => {
+  const results = [
+    ...copy("mp3", { bitrate: 320 }, "mp3"),
+    { user: "mp3", file: "The Band/Album/Album.log", size: 4000 },
+    ...copy("flac"),
+  ];
+  const selection = selectSoulseekAlbumFolder(results, jobs, { manifest, profile: flacFirst });
+  assert.equal(selection.selected?.group.user, "flac");
 });

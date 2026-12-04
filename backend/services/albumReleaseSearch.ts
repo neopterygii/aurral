@@ -214,11 +214,19 @@ function peerOrder(option: FolderOption) {
   };
 }
 
+const hasRipLog = (option: FolderOption) =>
+  option.ripLogs.some((item) => /\.log$/i.test(String(item.file || ""))) ? 1 : 0;
+
+// Every option here already holds the exact release, so fit differs mostly by
+// how the files are named. At the same quality, a folder with a rip log comes
+// first: its log lets the audio be checked against the CD it came from. A busy
+// uploader costs at most the queue wait before the next folder is tried.
 function compareFolderOptions(left: FolderOption, right: FolderOption) {
   const leftPeer = peerOrder(left);
   const rightPeer = peerOrder(right);
   return (
     left.qualityRank - right.qualityRank ||
+    hasRipLog(right) - hasRipLog(left) ||
     right.fit - left.fit ||
     leftPeer.freeSlot - rightPeer.freeSlot ||
     leftPeer.queueLength - rightPeer.queueLength ||
