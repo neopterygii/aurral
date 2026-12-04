@@ -732,6 +732,43 @@ test("an album attempt downloads only its tracks once the torrent's files show t
   assert.deepEqual(fake.deleted, []);
 });
 
+test("an album attempt keeps the release's rip log with its tracks and files it with the album", async (t) => {
+  await lowlandsTorrent();
+  const album = path.join(folder, "Glass Coast - Lowlands");
+  await writeFile(path.join(album, "Lowlands.log"), "XLD extraction logfile");
+  await writeFile(path.join(album, "notes.txt"), "notes");
+  const add = fake.onAdd;
+  fake.onAdd = (tags) => {
+    add(tags);
+    fake.torrents
+      .at(-1)
+      ?.files.push(
+        { name: "Glass Coast - Lowlands/Lowlands.log", size: 22, priority: 1 },
+        { name: "Glass Coast - Lowlands/notes.txt", size: 5, priority: 1 },
+      );
+  };
+  const jobId = await lowlandsAlbumJob(t, ["Tide", "Night Drive"]);
+
+  await runPipeline({
+    jobId,
+    phase: "search",
+    source: "qbittorrent",
+    albumGrab: true,
+    albumGroupJobIds: [jobId],
+    releaseMbid: "lowlands-release",
+  });
+  assert.deepEqual(
+    fake.torrents[0]?.files.map((file) => file.priority),
+    [0, 1, 1, 0],
+  );
+  const job = trackedJob(downloadTracker, jobId);
+  assert.equal(job.status, "done");
+  assert.equal(
+    await fs.readFile(path.join(path.dirname(String(job.finalPath)), "Lowlands.log"), "utf8"),
+    "XLD extraction logfile",
+  );
+});
+
 test("an album attempt that joins a torrent another attempt narrowed leaves its picks alone", async (t) => {
   await lowlandsTorrent();
   const first = await lowlandsAlbumJob(t, ["Tide", "Night Drive"]);

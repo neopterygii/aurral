@@ -19,6 +19,7 @@ import {
   isProwlarrMusicQuery,
   rankUsenetReleases,
 } from "./downloadJobs/usenetReleaseSearch.ts";
+import { isRipLogFile } from "./libraryFiles/fileTransfer.ts";
 import { getPathMappings, resolveLocalPath } from "./pathMappings.ts";
 import { prowlarrClient } from "./prowlarrClient.ts";
 import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
@@ -153,9 +154,9 @@ const dropKeptFilesIfUnchanged = db.transaction((tag: string, linked: ReadonlySe
 });
 
 // The finished download stays in qBittorrent to seed. Aurral links the audio
-// files it kept into the folder it gave the download, or copies them across
-// disks. A private torrent downloaded in full still only links the files
-// Aurral picked.
+// files it kept, and their rip logs, into the folder it gave the download, or
+// copies them across disks. A private torrent downloaded in full still only
+// links the files Aurral picked.
 async function linkAudioFiles(
   torrent: { hash: string; save_path: string },
   directory: string,
@@ -165,10 +166,11 @@ async function linkAudioFiles(
     (file) =>
       file.priority > 0 &&
       (!kept || kept.includes(file.name)) &&
-      isAudioFile(file.name) &&
+      (isAudioFile(file.name) || isRipLogFile(file.name)) &&
       !path.relative(directory, path.join(directory, file.name)).startsWith(".."),
   );
-  if (files.length === 0) throw new DownloadSourceError("The torrent has no audio files");
+  if (!files.some((file) => isAudioFile(file.name)))
+    throw new DownloadSourceError("The torrent has no audio files");
   const mappings = getPathMappings("qbittorrent");
   for (const file of files) {
     const from = resolveLocalPath(`${torrent.save_path}/${file.name}`, mappings);
@@ -248,8 +250,10 @@ export const qbittorrentSource = {
     for (;;) {
       const kept = readKeptFiles(id);
       const pending = kept ? kept.filter((file) => !linked.has(file)) : null;
-      const toLink = pending ? pending.filter(isAudioFile) : null;
-      if (!toLink || toLink.length > 0 || !linkedAny) {
+      const toLink = pending
+        ? pending.filter((file) => isAudioFile(file) || isRipLogFile(file))
+        : null;
+      if (!toLink || toLink.some(isAudioFile) || !linkedAny) {
         await linkAudioFiles(torrent, directory, toLink);
         linkedAny = true;
       }
