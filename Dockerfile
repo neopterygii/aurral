@@ -86,6 +86,15 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     && mkdir -p /config \
     && chown -R nodejs:nodejs /config
 
+# neopterygii/aurral archive patch: tools the archive plugin runs (metaflac/flac for tags, ReplayGain and
+# flac -t; Pillow for folder.jpg; numpy for the hi-res signal checks). A separate layer keeps rebases simple.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    flac \
+    python3-numpy \
+    python3-pil \
+    && rm -rf /var/lib/apt/lists/* \
+    && metaflac --version && python3 -c "import PIL, numpy"
+
 ENV LD_PRELOAD=libjemalloc.so.2 \
     MALLOC_CONF=narenas:2,background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0
 

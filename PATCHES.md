@@ -1,0 +1,12 @@
+# Patches carried on `archive`
+
+`archive` is upstream (lklynet/aurral) plus the changes below, built by `.github/workflows/archive-image.yml`
+into `ghcr.io/neopterygii/aurral:archive`. Base: upstream `main` at 6aca6bf5 (2026-12-03), because the
+archive plugin needs #2365, which isn't in 3.2.0. Move the base to the v3.3.0 tag when it ships.
+Process and plan: the private `aurral-archive` project.
+
+| Patch | Kind | Upstream issue/PR | Status | Drop when |
+|---|---|---|---|---|
+| `Dockerfile`: extra layer with `flac`, `python3-pil`, `python3-numpy` for the archive plugin | ours | none (plugin tooling) | carried | never |
+| `.github/workflows/archive-image.yml` and this file | ours | none | carried | never |
+| Keep a download's `.log`/`.cue` with the album | upstream candidate | #2521 | in progress | upstream releases it |
