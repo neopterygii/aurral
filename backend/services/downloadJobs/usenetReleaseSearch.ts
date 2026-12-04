@@ -277,6 +277,58 @@ function matchReleaseTitle(title: string, request: ReturnType<typeof readRelease
   return { hasAlbum, hasArtist, hasTrack, admissible };
 }
 
+const CD_SOURCE_TOKEN = /^(?:(?:[1-9]\d?)?cd(?:[ams]|ep|rip)?|cdda)$/;
+const WEB_SOURCE_TOKEN = /^(?:web(?:dl|rip)?|qobuz|bandcamp|deezer|hdtracks)$/;
+const VINYL_SOURCE_TOKEN = /^(?:vinyl(?:rip)?|(?:[1-9]\d?)?lp|vls|(?:7|10|12)inch)$/;
+
+// Tie-breaker spread (3) stays strictly below the smallest other tie delta (5 for year/format).
+const SOURCE_SCORE = {
+  cd: 2,
+  web: 1,
+  none: 0,
+  vinyl: -1,
+} as const;
+
+function scoreSource(
+  title: string,
+  request: ReturnType<typeof readReleaseRequest>,
+  hasAlbum: boolean,
+) {
+  const words = titleWords(splitGluedSourceCodec(title.replace(SCENE_GROUP_AFTER_YEAR, "$1")));
+  const findSpan = (phrases: string[], avoid: PhraseSpan | null) => {
+    for (const phrase of phrases) {
+      const spans = phraseSpans(words, phrase);
+      const span =
+        (avoid && spans.find(([start, end]) => avoid[1] <= start || end <= avoid[0])) || spans[0];
+      if (span) return span;
+    }
+    return null;
+  };
+  const artistSpan = !request.compilation || !hasAlbum ? findSpan(request.artists, null) : null;
+  const releaseSpan = findSpan(hasAlbum ? request.albums : request.tracks, artistSpan);
+  for (const span of [artistSpan, releaseSpan]) {
+    if (!span) continue;
+    for (let index = span[0]; index < span[1]; index += 1) words[index] = "";
+  }
+  let hasCd = false;
+  let hasVinyl = false;
+  for (let index = 0; index < words.length; index += 1) {
+    const token = words[index];
+    if (!token) continue;
+    if (WEB_SOURCE_TOKEN.test(token)) return SOURCE_SCORE.web;
+    if (CD_SOURCE_TOKEN.test(token)) hasCd = true;
+    else if (
+      VINYL_SOURCE_TOKEN.test(token) &&
+      !(token === "lp" && words[index + 1] === "version")
+    ) {
+      hasVinyl = true;
+    }
+  }
+  if (hasCd) return SOURCE_SCORE.cd;
+  if (hasVinyl) return SOURCE_SCORE.vinyl;
+  return SOURCE_SCORE.none;
+}
+
 export function rankUsenetReleases<Release extends UsenetRelease>(
   releases: Release[],
   context: UsenetSearchContext,
@@ -285,7 +337,13 @@ export function rankUsenetReleases<Release extends UsenetRelease>(
   const request = readReleaseRequest(context);
   const names = [...request.artists, request.albumName, request.trackName].join(" ");
   const requestContractions = foldDiacritics(names).toLowerCase().match(CONTRACTION) ?? [];
-  const comparisons = new Map<string, (title: string) => ReturnType<typeof matchReleaseTitle>>();
+  const comparisons = new Map<
+    string,
+    {
+      normalize: (text: string) => string;
+      request: ReturnType<typeof readReleaseRequest>;
+    }
+  >();
   const expectedYear = getYear(context?.releaseYear);
   const seen = new Set();
   const ranked = [];
@@ -305,21 +363,28 @@ export function rankUsenetReleases<Release extends UsenetRelease>(
       indexer: release.indexer,
       guid: release.guid,
     };
+    let activeTitle = title;
+    let activeRequest = request;
     let matched = matchReleaseTitle(title, request);
     if (!matched.admissible || !matched.hasAlbum) {
       const contractions =
         title.match(CONTRACTION)?.map((word) => foldDiacritics(word).toLowerCase()) ?? [];
       if (contractions.length || requestContractions.length) {
-        const key = contractions.join(" ");
-        let comparison = comparisons.get(key);
+        const contractionKey = contractions.join(" ");
+        let comparison = comparisons.get(contractionKey);
         if (!comparison) {
           const normalize = matchContractions([...requestContractions, ...contractions]);
           const normalizedRequest = readReleaseRequest(context, normalize);
-          comparison = (value) => matchReleaseTitle(normalize(value), normalizedRequest);
-          comparisons.set(key, comparison);
+          comparison = { normalize, request: normalizedRequest };
+          comparisons.set(contractionKey, comparison);
         }
-        const alternative = comparison(title);
-        if (alternative.admissible) matched = alternative;
+        const normalizedTitle = comparison.normalize(title);
+        const alternative = matchReleaseTitle(normalizedTitle, comparison.request);
+        if (alternative.admissible) {
+          matched = alternative;
+          activeTitle = normalizedTitle;
+          activeRequest = comparison.request;
+        }
       }
     }
     const { hasAlbum, hasArtist, hasTrack } = matched;
@@ -337,6 +402,7 @@ export function rankUsenetReleases<Release extends UsenetRelease>(
           year: 0,
           format: 0,
           size: 0,
+          source: 0,
         },
       });
       continue;
@@ -346,9 +412,10 @@ export function rankUsenetReleases<Release extends UsenetRelease>(
     const yearScore = expectedYear && normalizeText(title).includes(expectedYear) ? 5 : 0;
     const formatScore = scoreFormat(title);
     const sizeScore = scoreReleaseSize(release, context, options);
+    const sourceScore = scoreSource(activeTitle, activeRequest, hasAlbum);
     const noiseScore = scoreNoise(title);
     const yearPenalty = hasConflictingYear(title, expectedYear) ? -50 : 0;
-    const tieScore = yearScore + formatScore + sizeScore + noiseScore + yearPenalty;
+    const tieScore = yearScore + formatScore + sizeScore + sourceScore + noiseScore + yearPenalty;
 
     ranked.push({
       raw,
@@ -362,6 +429,7 @@ export function rankUsenetReleases<Release extends UsenetRelease>(
         year: yearScore,
         format: formatScore,
         size: sizeScore,
+        source: sourceScore,
       },
     });
   }
