@@ -27,6 +27,8 @@ const [
   { rankUsenetReleases, selectRankedUsenetCandidates },
   { dbOps },
   { db },
+  { http },
+  { getDownloadClient },
 ] = await setupIsolatedBackend(
   "usenet-integration",
   () => import("../../backend/services/prowlarrClient.ts"),
@@ -40,6 +42,8 @@ const [
   () => import("../../backend/services/downloadJobs/usenetReleaseSearch.ts"),
   () => import("../../backend/db/helpers/index.ts"),
   () => import("../../backend/config/db-sqlite.ts"),
+  () => import("../../lib/http.ts"),
+  () => import("../../backend/services/download/downloadClientSettings.ts"),
 );
 
 beforeEach(() => {
@@ -1131,6 +1135,7 @@ test("Usenet matcher breaks ties by source tag without overriding stronger signa
 
 for (const albumGrab of [false, true]) {
   test(`Usenet continues past ${albumGrab ? "track-only album-grab" : "denied"} results`, async () => {
+    vi.spyOn(prowlarrClient, "downloadNzb").mockResolvedValue(Buffer.from("<nzb/>"));
     vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockImplementation(async () => [
       musicIndexer,
     ]);
@@ -1828,4 +1833,273 @@ test("a broken NZB and a Newznab error do not use up a track's downloads", async
 
   assert.deepEqual(requests, ["/1/broken", "/2/broken", "/3/broken", "/4/broken", "/5/broken"]);
   assert.equal(result.error, "download failed: The indexer did not return an NZB file");
+});
+
+function logPeekSearch(name: string, formats = ["CD FLAC", "WEB FLAC", "FLAC", "FLAC"]) {
+  const artist = `Peek ${name}`;
+  const releases = formats.map((format, index) =>
+    releaseFixture({
+      guid: `${name}-${index}`,
+      title: `${artist} - Album ${format}`,
+      downloadUrl: `https://nzb.invalid/peek/${name}/${index}`,
+      indexerId: index + 100,
+      size: 100 * 1024 * 1024,
+    }),
+  );
+  vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
+  vi.spyOn(prowlarrClient, "search").mockResolvedValue(releases);
+  const album = { artist, title: "Album", releaseMbid: null, releaseGroupMbid: null, tracks: [] };
+  const search = () =>
+    usenetSource.albums.search(album, {
+      upgrade: null,
+      track: null,
+      denied: new Set(),
+    });
+  return { releases, album, search };
+}
+
+const peekNzb = (subject: string) =>
+  Buffer.from(
+    `<nzb><file subject='&quot;01.flac&quot; yEnc (1/1)'/><file subject='${subject}'><segments/></file></nzb>`,
+  );
+
+test("a later tied Usenet album with a posted rip log moves first and reuses its NZB", async () => {
+  const { releases, album, search } = logPeekSearch("winner");
+  const contents = releases.map((_, index) =>
+    peekNzb(
+      `release &quot;Artist - Album.${index === 1 || index === 2 ? "log" : "flac"}&quot; yEnc (1/1)`,
+    ),
+  );
+  const fetch = vi
+    .spyOn(prowlarrClient, "downloadNzb")
+    .mockImplementation(async (url) =>
+      requireFixture(contents[releases.findIndex((release) => release.downloadUrl === url)]),
+    );
+  const results = await search();
+  assert.deepEqual(
+    results.map(({ id }) => id),
+    ["winner-1", "winner-0", "winner-2", "winner-3"],
+  );
+  assert.equal(fetch.mock.calls.length, 3);
+  const append = vi
+    .spyOn(nzbgetClient, "appendNzb")
+    .mockResolvedValue({ nzbId: 42, nzbName: "Album" });
+  await usenetSource.albums.download({
+    result: requireFixture(results[0]),
+    album,
+    directory: "peek-winner",
+    signal: new AbortController().signal,
+  });
+  assert.equal(fetch.mock.calls.length, 3);
+  assert.deepEqual(append.mock.calls[0]?.[0].content, contents[1]);
+});
+
+test("Usenet keeps its order without a visible log in the first three NZBs", async () => {
+  const { releases, search } = logPeekSearch("no-log");
+  const fetch = vi
+    .spyOn(prowlarrClient, "downloadNzb")
+    .mockImplementation(async (url) =>
+      peekNzb(`&quot;Album.${url === releases[3]?.downloadUrl ? "log" : "rar"}&quot; yEnc (1/1)`),
+    );
+  assert.deepEqual(
+    (await search()).map(({ id }) => id),
+    releases.map(({ guid }) => guid),
+  );
+  assert.deepEqual(
+    fetch.mock.calls.map(([url]) => url),
+    releases.slice(0, 3).map(({ downloadUrl }) => downloadUrl),
+  );
+});
+
+for (const [name, subject, hasLog] of [
+  ["entities", "[2/3] &quot;Artist &amp; Album&#46;LoG&quot; yEnc (1/1)", true],
+  ["numeric-quotes", "&#34;Artist &apos;Album&apos;.log&#34; yEnc (1/1)", true],
+  ["raw-quotes", '"Album.log" yEnc (1/1)', true],
+  ["archive", "&quot;Album.log.rar&quot; yEnc (1/1)", false],
+  ["parity", "&quot;Album.log.par2&quot; yEnc (1/1)", false],
+  ["obfuscated", "&quot;a68a729f&quot; yEnc (1/1)", false],
+  ["unquoted", "Album.log yEnc (1/1)", false],
+  ["empty", "&quot;&quot; yEnc (1/1)", false],
+  ["no-yenc", "&quot;Album.log&quot; (1/1)", false],
+  ["misleading", "&quot;Album.log&quot; &quot;Album.rar&quot; yEnc (1/1)", false],
+] as const) {
+  test(`Usenet reads posted filenames from ${name} subjects`, async () => {
+    const { releases, search } = logPeekSearch(name, ["CD FLAC", "WEB FLAC"]);
+    vi.spyOn(prowlarrClient, "downloadNzb").mockImplementation(async (url) =>
+      url === releases[1]?.downloadUrl
+        ? peekNzb(subject)
+        : Buffer.from('<nzb><head><meta type="title">Album.log</meta></head></nzb>'),
+    );
+    assert.deepEqual(
+      (await search()).map(({ id }) => id),
+      hasLog ? [`${name}-1`, `${name}-0`] : [`${name}-0`, `${name}-1`],
+    );
+  });
+}
+
+for (const mode of ["quality", "score"] as const) {
+  test(`a posted log cannot pass a Usenet album with clearly better ${mode}`, async () => {
+    const { releases, search } = logPeekSearch(
+      `better-${mode}`,
+      mode === "quality" ? ["CD FLAC", "WEB FLAC", "MP3 320"] : ["CD FLAC", "WEB FLAC", "FLAC"],
+    );
+    if (mode === "score") requireFixture(releases[2]).size = 3000 * 1024 * 1024;
+    const fetch = vi
+      .spyOn(prowlarrClient, "downloadNzb")
+      .mockImplementation(async (url) =>
+        peekNzb(
+          `&quot;Album.${url === releases[2]?.downloadUrl ? "log" : "flac"}&quot; yEnc (1/1)`,
+        ),
+      );
+    assert.deepEqual(
+      (await search()).map(({ id }) => id),
+      releases.map(({ guid }) => guid),
+    );
+    assert.equal(fetch.mock.calls.length, 2);
+    assert.ok(fetch.mock.calls.every(([url]) => url !== releases[2]?.downloadUrl));
+  });
+}
+
+test("a single Usenet contender needs no log peek", async () => {
+  const { search } = logPeekSearch("single", ["CD FLAC"]);
+  const fetch = vi.spyOn(prowlarrClient, "downloadNzb");
+  assert.equal((await search()).length, 1);
+  assert.equal(fetch.mock.calls.length, 0);
+});
+
+test("an NZB fetch error keeps the Usenet album order and successful peeks are reused", async () => {
+  const { releases, album, search } = logPeekSearch("error");
+  const fetch = vi.spyOn(prowlarrClient, "downloadNzb").mockImplementation(async (url) => {
+    if (url === releases[0]?.downloadUrl) throw new Error("Indexer unavailable");
+    return peekNzb("&quot;Album.log&quot; yEnc (1/1)");
+  });
+  const results = await search();
+  assert.deepEqual(
+    results.map(({ id }) => id),
+    releases.map(({ guid }) => guid),
+  );
+  vi.spyOn(nzbgetClient, "appendNzb").mockResolvedValue({ nzbId: 43, nzbName: "Album" });
+  await usenetSource.albums.download({
+    result: requireFixture(results[1]),
+    album,
+    directory: "peek-error",
+    signal: new AbortController().signal,
+  });
+  assert.equal(fetch.mock.calls.length, 3);
+});
+
+test("HTTP 429 during a log peek preserves album order and respects the indexer's cooldown", async () => {
+  const { releases, search } = logPeekSearch("limited", ["CD FLAC", "WEB FLAC", "FLAC"]);
+  for (const release of releases) release.indexerId = 900;
+  const get = vi.spyOn(http, "get").mockResolvedValue({
+    status: 429,
+    statusText: "Too Many Requests",
+    headers: { "retry-after": "600" },
+    data: Buffer.from('<error code="429"/>'),
+  });
+  assert.deepEqual(
+    (await search()).map(({ id }) => id),
+    releases.map(({ guid }) => guid),
+  );
+  assert.equal(get.mock.calls.length, 3);
+  assert.deepEqual(
+    (await search()).map(({ id }) => id),
+    releases.map(({ guid }) => guid),
+  );
+  assert.equal(get.mock.calls.length, 3);
+});
+
+test("the log peek deadline preserves album order and aborts the parallel reads", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const { releases, search } = logPeekSearch("deadline");
+  const started = Promise.withResolvers<void>();
+  const signals: AbortSignal[] = [];
+  vi.spyOn(prowlarrClient, "downloadNzb").mockImplementation((_url, _release, options) => {
+    const signal = options?.signal;
+    assert.ok(signal);
+    signals.push(signal);
+    if (signals.length === 3) started.resolve();
+    return new Promise<Buffer>((_resolve, reject) =>
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
+    );
+  });
+  const searching = search();
+  await started.promise;
+  assert.ok(signals.every((signal) => !signal.aborted));
+  await vi.advanceTimersByTimeAsync(3000);
+  assert.deepEqual(
+    (await searching).map(({ id }) => id),
+    releases.map(({ guid }) => guid),
+  );
+  assert.ok(signals.every((signal) => signal.aborted));
+});
+
+test("track grabs, manual searches, and Tidarr album grabs do not peek", async () => {
+  const { album, releases } = logPeekSearch("no-peek");
+  const fetch = vi.spyOn(prowlarrClient, "downloadNzb");
+  const jobId = createTrackedJob(
+    downloadTracker,
+    { artistName: album.artist, albumName: album.title, trackName: "First" },
+    "no-peek",
+  );
+  const track = resolveTrack({}, trackedJob(downloadTracker, jobId));
+  await usenetSource.albums.search(album, { upgrade: null, denied: new Set(), track });
+  await usenetSource.albums.manualSearch(album, track);
+  const tidarr = getDownloadClient("tidarr");
+  vi.spyOn(tidarr, "search").mockResolvedValue(
+    releases.map((release) => ({
+      ...release,
+      guid: release.guid || "",
+      indexerId: null,
+      indexer: "Tidarr",
+      tracks: null,
+    })),
+  );
+  const tidarrFetch = vi.spyOn(tidarr, "fetchNzb");
+  assert.equal(
+    (await tidarrSource.albums.search(album, { upgrade: null, denied: new Set(), track: null }))
+      .length,
+    4,
+  );
+  assert.equal(fetch.mock.calls.length, 0);
+  assert.equal(tidarrFetch.mock.calls.length, 0);
+});
+
+test("Usenet downloads fetch an uncached NZB, reuse it, and fetch again after expiry or eviction", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const fetch = vi
+    .spyOn(prowlarrClient, "downloadNzb")
+    .mockResolvedValue(peekNzb("&quot;Album.log&quot; yEnc (1/1)"));
+  vi.spyOn(nzbgetClient, "appendNzb").mockResolvedValue({ nzbId: 44, nzbName: "Album" });
+  const download = (index: number) =>
+    usenetSource.albums.download({
+      result: {
+        id: `cache-${index}`,
+        title: "Album",
+        artist: "Cache Band",
+        trackCount: null,
+        data: {
+          title: "Cache Band - Album",
+          downloadUrl: `https://nzb.invalid/cache/${index}`,
+        },
+      },
+      album: {
+        artist: "Cache Band",
+        title: "Album",
+        releaseMbid: null,
+        releaseGroupMbid: null,
+        tracks: [],
+      },
+      directory: "peek-cache",
+      signal: new AbortController().signal,
+    });
+  await download(0);
+  await download(0);
+  assert.equal(fetch.mock.calls.length, 1);
+  vi.setSystemTime(Date.now() + 30 * 60 * 1000 + 1);
+  await download(0);
+  assert.equal(fetch.mock.calls.length, 2);
+  for (let index = 1; index <= 30; index++) await download(index);
+  await download(0);
+  assert.equal(fetch.mock.calls.length, 33);
 });

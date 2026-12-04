@@ -13,6 +13,7 @@ import {
 } from "./download/downloadSource.ts";
 import { getDownloadClient, getUsenetClient } from "./download/downloadClientSettings.ts";
 import { createSearchResultCache } from "./downloadJobs/searchResultCache.ts";
+import { fetchUsenetNzb, preferPostedLog } from "./downloadJobs/nzbLogPeek.ts";
 import {
   buildUsenetSearchQueries,
   isAudioFile,
@@ -216,7 +217,8 @@ function nzbSource(id: NzbSourceId) {
         ));
       mergeSearchResults(found, seen, releases.filter(allowed), releaseKey);
     }
-    const candidates = selectRankedUsenetCandidates(ordered(), MAX_CANDIDATES);
+    const selected = selectRankedUsenetCandidates(ordered(), MAX_CANDIDATES);
+    const candidates = albumGrab && !tidarr ? await preferPostedLog(selected) : selected;
     if (candidates.length === 0 && lastError && found.length === 0)
       throw new DownloadSourceError(`${searchLabel} search failed: ${lastError}`);
     return candidates.map(({ raw, score, resolvedAlbumName }) =>
@@ -253,7 +255,7 @@ function nzbSource(id: NzbSourceId) {
         try {
           const nzb = tidarr
             ? await getDownloadClient("tidarr").fetchNzb(release.guid)
-            : await prowlarrClient.downloadNzb(release.downloadUrl, release);
+            : await fetchUsenetNzb(release);
           const { nzbId } = await client.appendNzb({
             name: release.title,
             content: nzb,
