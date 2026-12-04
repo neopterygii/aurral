@@ -1,3 +1,4 @@
+import { researchLibraryAlbum } from "../libraryAlbumResearchService.ts";
 import { db } from "../../config/db-sqlite.ts";
 import { DEFAULT_FLOW_SIZE } from "../../../lib/flows.ts";
 import { randomUUID } from "crypto";
@@ -938,6 +939,8 @@ export async function processPlaylistOperation(
         return deleteStaticPlaylistTrack(payload);
       case "static-playlist-research-track":
         return researchPlaylistTrack(payload);
+      case "library-album-research":
+        return researchLibraryAlbum(payload.albumId);
       case "library-track-research":
         return researchLibraryTrack(payload);
       case "research-missing":

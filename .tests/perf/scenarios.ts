@@ -15,6 +15,8 @@ export type Scenario = {
   name: string;
   random?: true;
   writes?: true;
+  method?: "POST";
+  expectedStatus?: number;
   requests: (context: PerfContext) => string[];
 };
 
@@ -233,6 +235,12 @@ export const scenarios: Scenario[] = [
       const songs = songIds.map((id) => `&songId=${encodeURIComponent(id)}`).join("");
       return [`/rest/createPlaylist?playlistId=${encodeURIComponent(editPlaylist.id)}${songs}`];
     },
+  },
+  {
+    name: "album Re-search eligibility",
+    method: "POST",
+    expectedStatus: 404,
+    requests: ({ albumId }) => [`/api/library/albums/${albumId}/research`],
   },
   {
     name: "album match",

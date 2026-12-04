@@ -962,6 +962,7 @@ export type PipelineStep = Partial<{
     heldForReview?: HeldForReviewDraft | null;
     quickSearch?: boolean;
     albumGrab?: boolean;
+    albumResearch?: boolean;
     releaseMbid?: string | null;
     albumGroupJobIds?: string[] | null;
     candidateIndex?: number;
@@ -1258,7 +1259,11 @@ export class DownloadTracker {
   // upgrade check queues them together. An upgrade whose owner is not active
   // neither leads nor joins one, since its attempt would wait for the owner.
   // No other attempt holds an upgrade or a track still due its quick search.
-  _releaseMembers(job: DownloadJob, release: TrackerRelease | null | undefined) {
+  _releaseMembers(
+    job: DownloadJob,
+    release: TrackerRelease | null | undefined,
+    albumResearchJobIds?: string[],
+  ) {
     const listed = (pin: string) =>
       !release!.groupReleaseMbids || release!.groupReleaseMbids.includes(String(pin).toLowerCase());
     const pinnedElsewhere = (entry: DownloadJob) =>
@@ -1266,7 +1271,9 @@ export class DownloadTracker {
     const ownerActive = (entry: DownloadJob) =>
       isPlaylistOwnerActive(entry.playlistId || entry.playlistType);
     const fits = (entry: DownloadJob) =>
-      entry.albumMbid === job.albumMbid && searchesByRelease(entry) && !pinnedElsewhere(entry);
+      entry.albumMbid === job.albumMbid &&
+      (albumResearchJobIds ? albumResearchJobIds.includes(entry.id) : searchesByRelease(entry)) &&
+      !pinnedElsewhere(entry);
     const joins = (entry: DownloadJob) =>
       entry.status === "pending" &&
       fits(entry) &&
@@ -1276,7 +1283,13 @@ export class DownloadTracker {
           !entry.upgradeForJobId &&
           !this.startsWithQuickSearch(entry));
     const none = { members: [], places: new Map<number, string>() };
-    if (!release || !job.albumMbid || !fits(job) || !isAlbumGrabSourceConfigured(job)) return none;
+    if (
+      !release ||
+      !job.albumMbid ||
+      !fits(job) ||
+      (!albumResearchJobIds && !isAlbumGrabSourceConfigured(job))
+    )
+      return none;
     if (job.upgradeForJobId && !ownerActive(job)) return none;
     const candidates =
       job.requestGroupId || job.upgradeForJobId
@@ -1314,7 +1327,13 @@ export class DownloadTracker {
   // `release` is the manifest the job just resolved to, or null when it
   // resolved to none. A track that can search by release is never queued
   // without it, so no caller skips the one place that chooses a release.
-  enqueueDownloadPipeline(jobId: string, { release }: { release?: TrackerRelease | null } = {}) {
+  enqueueDownloadPipeline(
+    jobId: string,
+    {
+      release,
+      albumResearchJobIds,
+    }: { release?: TrackerRelease | null; albumResearchJobIds?: string[] } = {},
+  ) {
     if (getShareDownload(jobId) || getFriendLibraryDownload(jobId)) {
       const job = this.getJob(jobId);
       if (!job || job.status !== "pending" || this.isSlskdDispatched(jobId)) return false;
@@ -1363,13 +1382,15 @@ export class DownloadTracker {
     if (!isPipelinePayloadActive(payload)) return false;
     const { members, places } = quick
       ? { members: [], places: new Map<number, string>() }
-      : this._releaseMembers(job, release);
+      : this._releaseMembers(job, release, albumResearchJobIds);
+    if (albumResearchJobIds && members.length === 0) return false;
     if (quick) {
       payload.quickSearch = true;
       payload.allowedSources = this.quickSearchSourcesDue(job);
       this.setDownloading(jobId);
     } else if (members.length > 0) {
       this._holdForRelease(payload, members, places, release!);
+      if (albumResearchJobIds) payload.albumResearch = true;
     } else if (release !== undefined) {
       this._noteTrackSearch(job, release);
     }

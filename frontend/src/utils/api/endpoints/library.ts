@@ -701,6 +701,15 @@ export const getLibraryTrackReplacementJob = (
     }),
   );
 
+export const reSearchLibraryAlbum = (albumId: string | number) =>
+  refreshActiveDownloadsAfter(
+    parseResponse(
+      libraryDownloadsClient.albums[":albumId"].research.$post({
+        param: { albumId: encodeURIComponent(albumId) },
+      }),
+    ),
+  );
+
 export const reSearchLibraryTrack = (
   trackId: string | number,
   { albumId }: { albumId?: string | number } = {},
