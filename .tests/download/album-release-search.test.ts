@@ -366,3 +366,23 @@ test("Soulseek album selection skips an advertised hires folder its profile reje
   assert.equal(selection.decision, "selectable");
   assert.equal(selection.selected?.group.user, "standard");
 });
+
+test("a picked folder brings its rip logs and cue sheets, but no other file and no locked log", () => {
+  const results = [
+    ...copy("peer"),
+    { user: "peer", file: "The Band/Album/Album.log", size: 4000 },
+    { user: "peer", file: "The Band/Album/Album.cue", size: 900 },
+    { user: "peer", file: "The Band/Album/Album.nfo", size: 300 },
+    { user: "peer", file: "The Band/Album/Album (2).log", size: 4000, locked: true },
+  ];
+  const selection = selectSoulseekAlbumFolder(results, jobs, { manifest });
+  assert.ok(selection.selected != null);
+  assert.deepEqual(
+    selection.selected.files.map(({ file }) => file),
+    ["The Band/Album/01 - First.flac", "The Band/Album/02 - Second.flac"],
+  );
+  assert.deepEqual(
+    selection.selected.ripLogs.map(({ file }) => file),
+    ["The Band/Album/Album.log", "The Band/Album/Album.cue"],
+  );
+});

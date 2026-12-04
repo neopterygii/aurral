@@ -2366,6 +2366,89 @@ test("a Soulseek album removes the downloaded files it did not import", async (t
   assert.equal(await stat(album.folder).catch(() => null), null);
 });
 
+test("a Soulseek album downloads the folder's rip log and cue sheet and keeps them with the album", async (t) => {
+  const album = await makeAlbum(t, "soulseek-rip-log");
+  const log = join(album.folder, "Album.log");
+  const cue = join(album.folder, "Album.cue");
+  await writeFile(log, "Exact Audio Copy V1.6 extraction logfile");
+  await writeFile(cue, 'FILE "Album.wav" WAVE');
+  useSlskd();
+  const client = getDownloadClient("slskd");
+  const remoteFiles = [
+    ...album.files.map((file, index) => ({ file, size: 0, jobId: album.ids[index] })),
+    { file: log, size: 0 },
+    { file: cue, size: 0 },
+  ];
+  const transfers = remoteFiles.map(({ file }, index) => ({
+    id: `transfer-${index}`,
+    username: "peer",
+    filename: file,
+    state: "Completed, Succeeded",
+  }));
+  const enqueue = vi.spyOn(client, "enqueueBatch").mockImplementation(async () => ({
+    transferId: null,
+    transfers,
+    username: "peer",
+    response: {},
+  }));
+  vi.spyOn(client, "getTransfer").mockImplementation(
+    async (_, id) => transfers.find((item) => item.id === id) ?? null,
+  );
+  vi.spyOn(client, "getDownloadDirectory").mockImplementation(async () => state.baseDir);
+  vi.spyOn(client, "cleanupAfterRun").mockImplementation(async () => ({
+    searchesRemoved: 0,
+    transfersRemoved: 0,
+    downloadsRemoved: false,
+    cleanedSearchIds: [],
+  }));
+  const queued = await processPipelinePayload({
+    ...album.payload,
+    source: "slskd" as const,
+    candidateIndex: 0,
+    candidates: [{ raw: { user: "peer", files: remoteFiles }, releaseVerified: true }],
+  });
+  assert.ok(queued != null);
+  assert.deepEqual(
+    enqueue.mock.calls[0]?.[0].files.map(({ filename }) => basename(String(filename))),
+    [...album.files.map((file) => basename(file)), "Album.log", "Album.cue"],
+  );
+  const polled = await processPipelinePayload(queued);
+  assert.ok(polled != null);
+  await processPipelinePayload(polled);
+  const job = trackedJob(downloadTracker, album.ids[0]);
+  assert.equal(job.status, "done");
+  const folder = dirname(job.finalPath!);
+  assert.deepEqual((await readdir(folder)).filter((name) => !name.endsWith(".flac")).sort(), [
+    "Album.cue",
+    "Album.log",
+  ]);
+  assert.equal(
+    await readFile(join(folder, "Album.log"), "utf8"),
+    "Exact Audio Copy V1.6 extraction logfile",
+  );
+  assert.equal(await stat(album.folder).catch(() => null), null);
+});
+
+test("a Soulseek album whose only files left are rip logs downloads nothing", async (t) => {
+  const album = await makeAlbum(t, "soulseek-only-logs");
+  useSlskd();
+  const client = getDownloadClient("slskd");
+  const enqueue = vi.spyOn(client, "enqueueBatch");
+  const next = await processPipelinePayload({
+    ...album.payload,
+    source: "slskd" as const,
+    candidateIndex: 0,
+    candidates: [
+      {
+        raw: { user: "peer", files: [{ file: join(album.folder, "Album.log"), size: 0 }] },
+        releaseVerified: true,
+      },
+    ],
+  });
+  assert.equal(enqueue.mock.calls.length, 0);
+  assert.notEqual(next?.phase, "poll");
+});
+
 test("a Soulseek album queued before candidates said a listing proved their release is judged by the files it downloaded", async (t) => {
   useSlskd();
   const client = getDownloadClient("slskd");

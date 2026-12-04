@@ -172,11 +172,25 @@ export type FiledAlbumFile = { from: string; to: string; disc: number };
 export async function keepRipLogs(downloadDir: string, filed: FiledAlbumFile[]) {
   if (filed.length === 0) return [];
   const entries = await fs.readdir(downloadDir, { recursive: true }).catch(() => []);
-  const logs = entries.map(String).filter(isRipLogFile).sort();
+  return fileRipLogs(
+    entries
+      .map(String)
+      .filter(isRipLogFile)
+      .sort()
+      .map((log) => path.join(downloadDir, log)),
+    filed,
+  );
+}
+
+// Files the given rip logs, as keepRipLogs does, when the source knows which
+// logs it downloaded, such as the logs of a Soulseek folder.
+export async function fileRipLogs(logs: string[], filed: FiledAlbumFile[]) {
+  if (filed.length === 0) return [];
   const albumDiscs = new Set(filed.map((file) => file.disc));
   const kept: string[] = [];
-  for (const log of logs) {
-    const from = path.join(downloadDir, log);
+  for (const from of logs) {
+    if (!isRipLogFile(from)) continue;
+    const log = path.basename(from);
     const folder = path.dirname(from);
     const beside = filed.filter((file) => path.dirname(file.from) === folder);
     const tracks = beside.length

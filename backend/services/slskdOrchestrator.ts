@@ -16,6 +16,7 @@ import {
   buildTrackSearchTiers,
   selectRankedMatchAttempts,
 } from "./downloadJobs/trackSearchQueries.ts";
+import { isRipLogFile } from "./libraryFiles/fileTransfer.ts";
 import {
   buildSourceCandidates,
   buildSoulseekCandidates,
@@ -1111,7 +1112,13 @@ async function handleSearch(payload: SlskdPayload, helpers: SlskdHelpers) {
       searchIds: [...new Set(searchIds)],
       candidateIndex: 0,
       candidates: selection.candidates.map((candidate) => ({
-        raw: { user: candidate.group.user, files: candidate.files },
+        raw: {
+          user: candidate.group.user,
+          files: [
+            ...candidate.files,
+            ...candidate.ripLogs.map(({ file, size }) => ({ file, size })),
+          ],
+        },
         resolvedAlbumName: job.albumName,
         score: candidate.fit,
         releaseVerified: true,
@@ -1234,7 +1241,7 @@ async function handleDownload(payload: SlskdPayload, helpers: SlskdHelpers) {
     const files = (candidate?.raw?.files || []).filter(
       (file) => !file.jobId || activeJobIds.has(file.jobId),
     );
-    if (!candidate?.raw?.user || files.length === 0) {
+    if (!candidate?.raw?.user || files.every((file) => isRipLogFile(String(file.file || "")))) {
       return (
         continueAlbumGrab(payload, ALBUM_TRANSFER_RESET) ||
         helpers.failOrTryNextSource(payload, job, "No Soulseek album files available")
@@ -1571,16 +1578,20 @@ async function handleFinalize(payload: SlskdPayload, helpers: SlskdHelpers) {
     );
     const playlistRoot = resolveDownloadRoot();
     const remoteFiles = payload.candidate?.raw?.files || [];
-    const paths = [];
+    const paths: string[] = [];
+    const ripLogs: string[] = [];
+    const isRipLog = (index: number) => isRipLogFile(String(remoteFiles[index]?.file || ""));
     const isPeerFailure = (transfer: SlskdTransfer | null | undefined) => {
       const transferState = readTransferState(transfer);
       return classifyTransferState(transferState) === "failed" && !/cancel/i.test(transferState);
     };
     const blamePeer =
-      (payload.albumTransfers || []).some(isPeerFailure) && !(await isLoggedOut({ force: true }));
+      (payload.albumTransfers || []).some(
+        (transfer, index) => !isRipLog(index) && isPeerFailure(transfer),
+      ) && !(await isLoggedOut({ force: true }));
     for (const [index, transfer] of (payload.albumTransfers || []).entries()) {
       const transferState = readTransferState(transfer);
-      if (blamePeer && isPeerFailure(transfer)) {
+      if (blamePeer && !isRipLog(index) && isPeerFailure(transfer)) {
         const remote = remoteFiles[index];
         recordPayloadOutcome(
           downloadTracker.getJob(remote?.jobId) || job,
@@ -1599,17 +1610,19 @@ async function handleFinalize(payload: SlskdPayload, helpers: SlskdHelpers) {
         expectedSizeBytes: Number(remote?.size || 0),
         transfer,
       });
-      if (local) paths.push(local);
+      if (local) (isRipLog(index) ? ripLogs : paths).push(local);
     }
     const next = await finishAlbumGrab(payload, {
       filePaths: paths,
+      ripLogs,
       source: "soulseek",
       album: job.albumName,
       resetFields: ALBUM_TRANSFER_RESET,
     });
     // A file the album did not import, because it failed its check or no
     // track needed it, and the folders the imports emptied would otherwise
-    // stay in slskd's download folder.
+    // stay in slskd's download folder. The album has its copy of the logs.
+    for (const filePath of ripLogs) await fs.rm(filePath, { force: true }).catch(() => {});
     for (const filePath of paths) {
       if (await fs.stat(filePath).catch(() => null)) {
         await cleanupRejectedDownload({ sourcePath: filePath, slskdRoot, playlistRoot });
