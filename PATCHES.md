@@ -5,9 +5,9 @@ into `ghcr.io/neopterygii/aurral:archive`. Base: upstream `main` at 6aca6bf5 (20
 archive plugin needs #2365, which isn't in 3.2.0. Move the base to the v3.3.0 tag when it ships.
 Process and plan: the private `aurral-archive` project.
 
-| Patch | Kind | Upstream issue/PR | Status | Drop when |
-|---|---|---|---|---|
-| `Dockerfile`: extra layer with `flac`, `python3-pil`, `python3-numpy` for the archive plugin | ours | none (plugin tooling) | carried | never |
-| `.github/workflows/archive-image.yml` and this file | ours | none | carried | never |
+| Patch                                                                                                                                                             | Kind               | Upstream issue/PR              | Status  | Drop when            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ | ------------------------------ | ------- | -------------------- |
+| `Dockerfile`: extra layer with `flac`, `python3-pil`, `python3-numpy` for the archive plugin                                                                      | ours               | none (plugin tooling)          | carried | never                |
+| `.github/workflows/archive-image.yml` and this file                                                                                                               | ours               | none                           | carried | never                |
 | Keep a download's `.log`/`.cue` with the album, Usenet, torrents and Soulseek, and prefer a Soulseek folder with a log at the same quality (`feat/keep-rip-logs`) | upstream candidate | issue #2521, PR not opened yet | carried | upstream releases it |
-| Prefer CD over web over vinyl between otherwise equal Usenet releases (`feat/usenet-source-preference`, written by Gemini 4 Neon) | upstream candidate | needs an issue first | carried | upstream releases it |
+| Prefer CD over web over vinyl between otherwise equal Usenet releases (`feat/usenet-source-preference`, written by Gemini 4 Neon)                                 | upstream candidate | needs an issue first           | carried | upstream releases it |
