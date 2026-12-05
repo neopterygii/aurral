@@ -54,6 +54,7 @@ export function planLibraryAlbumResearch(albumId: unknown) {
   }
   return {
     candidates,
+    listedReleaseMbid: library?.albums[0]?.metadata?.trackList?.release || null,
     owned,
     queued: candidates.length,
     skipped: Object.values(skippedReasons).reduce((sum, count) => sum + count, 0),
@@ -66,9 +67,13 @@ export async function researchLibraryAlbum(albumId: unknown) {
   const ids: string[] = [];
   try {
     const first = plan.candidates[0]?.job;
-    const { manifest } = first
-      ? await readReleaseManifest(first.albumMbid, first.releaseMbid)
-      : { manifest: null };
+    const listedManifest =
+      first && plan.listedReleaseMbid
+        ? (await readReleaseManifest(first.albumMbid, plan.listedReleaseMbid)).manifest
+        : null;
+    const manifest =
+      listedManifest ||
+      (first ? (await readReleaseManifest(first.albumMbid, first.releaseMbid)).manifest : null);
     for (const candidate of plan.candidates) {
       const job = await withCompilationCredit(candidate.job.id);
       const origin = job && currentSource(job);
@@ -77,7 +82,9 @@ export async function researchLibraryAlbum(albumId: unknown) {
         plan.skipped += 1;
         continue;
       }
-      const id = downloadTracker.addReplacementSearchJob(job);
+      const id = downloadTracker.addReplacementSearchJob(
+        listedManifest && job ? { ...job, releaseMbid: listedManifest.releaseMbid } : job,
+      );
       if (!id) {
         plan.skippedReasons.alreadySearching += 1;
         plan.skipped += 1;

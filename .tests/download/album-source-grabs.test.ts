@@ -20,6 +20,7 @@ import { parseFile } from "music-metadata";
 import { setupIsolatedBackend, cleanupIsolatedState } from "../helpers/backendTestHarness.ts";
 import { brainzmashGroup, serveGroups } from "../helpers/releaseFixture.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
+import { http } from "../../lib/http.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -2962,7 +2963,78 @@ async function albumResearchFixture(
 test("album Re-search rejects each current source and queues all replacements in one release attempt", async (t) => {
   for (const source of ["slskd", "usenet"]) {
     const group = `research-${source}`;
-    const fixture = await albumResearchFixture(t, group, source);
+    const fixture = await albumResearchFixture(t, group, source, source === "slskd");
+    const oldFiles = fixture.tracks.map(
+      (track, index) => `Music/The Band/${group}/0${index + 1} ${track.title}.flac`,
+    );
+    if (source === "slskd") {
+      useSlskd();
+      const jobId = requireFixture(fixture.sourceIds[0]);
+      const downloadAttemptId = beginDownloadAttempt(jobId);
+      await writeTracks(
+        join(state.baseDir, "Music", "The Band", group),
+        fixture.tracks.map((track) => track.title),
+      );
+      const files = fixture.tracks.map((_, index) => ({
+        file: oldFiles[index],
+        size: 0,
+        jobId: fixture.sourceIds[index],
+      }));
+      for (const id of fixture.sourceIds) {
+        assert.ok(id);
+        downloadTracker.setDownloading(id);
+        setActiveDownloadAttemptId(id, downloadAttemptId);
+        db.prepare(
+          "UPDATE download_jobs SET remote_username = NULL, remote_filename = NULL WHERE id = ?",
+        ).run(id);
+      }
+      const client = getDownloadClient("slskd");
+      const transfers = files.map((file, index) => ({
+        id: `research-transfer-${index}`,
+        username: "old-peer",
+        filename: file.file,
+        state: "Completed",
+      }));
+      vi.spyOn(client, "enqueueBatch").mockResolvedValue({
+        transferId: null,
+        username: "old-peer",
+        transfers,
+      });
+      vi.spyOn(client, "getTransfer").mockImplementation(
+        async (_, id) => transfers.find((transfer) => transfer.id === id) ?? null,
+      );
+      vi.spyOn(client, "getDownloadDirectory").mockResolvedValue(state.baseDir);
+      vi.spyOn(client, "cleanupAfterRun").mockResolvedValue({
+        searchesRemoved: 0,
+        transfersRemoved: 0,
+        downloadsRemoved: false,
+        cleanedSearchIds: [],
+      });
+      let payload: PipelinePayload | null = {
+        jobId,
+        downloadAttemptId,
+        playlistId: "library",
+        playlistGeneration: 0,
+        source: "slskd",
+        phase: "download",
+        releaseMbid: `${group}-release`,
+        albumGrab: true,
+        albumGroupJobIds: fixture.sourceIds.filter((id) => id != null),
+        candidates: [{ raw: { user: "old-peer", files }, releaseVerified: true }],
+        candidateIndex: 0,
+      };
+      while (payload) payload = await processPipelinePayload(payload);
+      for (const [index, id] of fixture.sourceIds.entries()) {
+        const job = trackedJob(downloadTracker, id);
+        assert.equal(job.status, "done");
+        upsertLibraryMediaFile({
+          trackId: fixture.tracks[index]!.id,
+          albumId: fixture.album.id,
+          source: "aurral",
+          path: job.finalPath!,
+        });
+      }
+    }
     const { body, result } = await fixture.run();
     assert.partialDeepStrictEqual(body, { queued: 2, skipped: 0 });
     assert.partialDeepStrictEqual(result, { queued: 2, skipped: 0 });
@@ -2987,7 +3059,7 @@ test("album Re-search rejects each current source and queues all replacements in
         ? fixture.tracks.map((track, index) => ({
             target_key: `recording:${track.mbid}`,
             source,
-            candidate_key: `old-peer\0Music/The Band/${group}/${index + 1} ${track.title}.flac`,
+            candidate_key: `old-peer\0${oldFiles[index]}`,
           }))
         : [{ target_key: `album:${group}`, source, candidate_key: `album:${group}-old` }],
     );
@@ -2997,9 +3069,9 @@ test("album Re-search rejects each current source and queues all replacements in
       const { deniedAlbumSources } = await import("../../backend/services/albumGrab.ts");
       const { readReleaseManifest } = await import("../../backend/services/releaseResolver.ts");
       const { manifest } = await readReleaseManifest(group, `${group}-release`);
-      const files = members.map((job, index) => ({
+      const files = members.map((_, index) => ({
         user: "old-peer",
-        file: `Music/The Band/${group}/${index + 1} ${job.trackName}.flac`,
+        file: oldFiles[index],
         size: 1000000,
       }));
       const options = { albumJobs: members, manifest };
@@ -3044,6 +3116,68 @@ test("album Re-search rejects each current source and queues all replacements in
     }
     for (const id of fixture.sourceIds)
       assert.equal(trackedJob(downloadTracker, id).status, "done");
+    vi.mocked(http.get).mockRestore();
+  }
+});
+
+test("album Re-search follows the listed edition and falls back when it is absent or unknown", async (t) => {
+  for (const listed of ["changed", "absent", "unknown"]) {
+    const group = `research-edition-${listed}`;
+    const fixture = await albumResearchFixture(t, group);
+    const originalRelease = `${group}-release`;
+    const listedRelease = `${group}-cd`;
+    await serveGroups(t, [
+      brainzmashGroup({
+        id: group,
+        title: group,
+        artist: "The Band",
+        artistId: "the-band",
+        releases: [originalRelease, listedRelease].map((id) => ({
+          id,
+          tracks: fixture.tracks.map((track) => ({
+            title: track.title,
+            recordingId: track.mbid!,
+            durationMs: id === listedRelease ? 2000 : 1000,
+          })),
+        })),
+      }),
+    ]);
+    if (listed === "changed") {
+      const { getAlbumByMbid } =
+        await import("../../backend/services/providers/metadataProvider.ts");
+      const { chooseLibraryAlbumEdition } =
+        await import("../../backend/services/libraryMediaStore.ts");
+      const groupMetadata = await getAlbumByMbid(group, { withFallbackReleases: true });
+      const release = groupMetadata.releases.find((entry) => entry.id === listedRelease);
+      assert.ok(release);
+      assert.equal(chooseLibraryAlbumEdition(fixture.album.id, release, "standard"), true);
+    } else if (listed === "unknown") {
+      upsertLibraryAlbum({
+        identityKey: `release-group:${group}`,
+        artistId: fixture.album.artist_id!,
+        title: group,
+        releaseGroupMbid: group,
+        metadata: {
+          trackList: { release: "not-in-this-group" },
+          requestedRelease: "not-in-this-group",
+        },
+      });
+    }
+    const expectedRelease = listed === "changed" ? listedRelease : originalRelease;
+    await fixture.run();
+    assert.equal(fixture.queued.length, 1);
+    const attempt = requireFixture(fixture.queued[0]);
+    assert.equal(attempt.releaseMbid, expectedRelease);
+    const { attemptRelease } = await import("../../backend/services/releaseResolver.ts");
+    const manifest = await attemptRelease(attempt, trackedJob(downloadTracker, attempt.jobId));
+    assert.equal(manifest?.releaseMbid, expectedRelease);
+    assert.ok(
+      manifest?.tracks.every((track) => track.durationMs === (listed === "changed" ? 2000 : 1000)),
+    );
+    for (const id of attempt.albumGroupJobIds!)
+      assert.equal(trackedJob(downloadTracker, id).releaseMbid, expectedRelease);
+    for (const id of fixture.sourceIds)
+      assert.equal(trackedJob(downloadTracker, id).releaseMbid, originalRelease);
   }
 });
 
@@ -3143,7 +3277,7 @@ test("album Re-search skips active searches and unknown origins and requires alb
   assert.equal((await unknown.request()).status, 404);
 });
 
-test("album Re-search records torrent, Tidarr, Deezer and video keys, skipping incomplete Soulseek origins", async (t) => {
+test("album Re-search records torrent, Tidarr, Deezer and video keys, keeping legacy Soulseek jobs without filenames skipped", async (t) => {
   for (const [source, guid, expected] of [
     ["qbittorrent", "torrent-guid", "album:torrent-guid"],
     ["tidarr", "album:tidarr-guid", "album:tidarr-guid"],
